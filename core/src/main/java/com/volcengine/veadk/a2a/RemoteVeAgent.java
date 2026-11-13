@@ -24,11 +24,12 @@ import io.a2a.client.Client;
 import io.a2a.client.config.ClientConfig;
 import io.a2a.client.http.A2AHttpClient;
 import io.a2a.client.http.A2AHttpResponse;
+import io.a2a.client.transport.jsonrpc.JSONRPCTransport;
+import io.a2a.client.transport.jsonrpc.JSONRPCTransportConfigBuilder;
 import io.a2a.client.transport.rest.RestTransport;
 import io.a2a.client.transport.rest.RestTransportConfigBuilder;
 import io.a2a.spec.AgentCard;
 import io.a2a.spec.AgentInterface;
-import io.a2a.spec.TransportProtocol;
 import io.reactivex.rxjava3.core.Completable;
 import io.reactivex.rxjava3.core.Flowable;
 import java.io.IOException;
@@ -169,20 +170,25 @@ public final class RemoteVeAgent extends BaseAgent {
                 if (authToken != null && !authToken.isBlank() && authMethod != null) {
                     transport = new AuthenticatedHttpClient(transport, authMethod, authToken);
                 }
-                AgentCard discovered = A2A.getAgentCard(transport, url);
+                // An absolute well-known path otherwise drops a shared gateway's prefix.
+                AgentCard discovered =
+                        A2A.getAgentCard(
+                                transport, url, url + "/.well-known/agent-card.json", Map.of());
+                // Keep the caller's gateway URL for the protocol advertised by the Card.
                 AgentCard card =
                         new AgentCard.Builder(discovered)
                                 .url(url)
-                                .preferredTransport(TransportProtocol.HTTP_JSON.asString())
                                 .additionalInterfaces(
                                         List.of(
                                                 new AgentInterface(
-                                                        TransportProtocol.HTTP_JSON.asString(),
-                                                        url)))
+                                                        discovered.preferredTransport(), url)))
                                 .build();
                 Client client =
                         Client.builder(card)
                                 .clientConfig(ClientConfig.builder().setStreaming(false).build())
+                                .withTransport(
+                                        JSONRPCTransport.class,
+                                        new JSONRPCTransportConfigBuilder().httpClient(transport))
                                 .withTransport(
                                         RestTransport.class,
                                         new RestTransportConfigBuilder().httpClient(transport))
