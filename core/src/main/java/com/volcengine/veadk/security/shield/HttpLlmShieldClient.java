@@ -15,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /** HTTP client for the LLM Shield Moderate 2025-08-31 API. */
 public final class HttpLlmShieldClient implements LlmShieldClient {
@@ -44,20 +45,29 @@ public final class HttpLlmShieldClient implements LlmShieldClient {
     private final Clock clock;
 
     public static HttpLlmShieldClient fromEnvironment() {
-        String region = env("TOOL_LLM_SHIELD_REGION", env("REGION", "cn-beijing"));
+        return fromEnvironment(System::getenv);
+    }
+
+    static HttpLlmShieldClient fromEnvironment(Function<String, String> environment) {
+        String region =
+                env(
+                        environment,
+                        "TOOL_LLM_SHIELD_REGION",
+                        env(environment, "REGION", "cn-beijing"));
         return new HttpLlmShieldClient(
                 HttpClient.newHttpClient(),
                 new ObjectMapper(),
                 URI.create(
                         env(
+                                environment,
                                 "TOOL_LLM_SHIELD_URL",
                                 "https://" + region + ".sdk.access.llm-shield.omini-shield.com")),
-                env("TOOL_LLM_SHIELD_APP_ID", ""),
+                env(environment, "TOOL_LLM_SHIELD_APP_ID", ""),
                 region,
-                env("TOOL_LLM_SHIELD_API_KEY", ""),
-                env("VOLCENGINE_ACCESS_KEY", ""),
-                env("VOLCENGINE_SECRET_KEY", ""),
-                env("VOLCENGINE_SESSION_TOKEN", ""),
+                env(environment, "TOOL_LLM_SHIELD_API_KEY", ""),
+                env(environment, "VOLCENGINE_ACCESS_KEY", ""),
+                env(environment, "VOLCENGINE_SECRET_KEY", ""),
+                env(environment, "VOLCENGINE_SESSION_TOKEN", ""),
                 Duration.ofSeconds(50),
                 Clock.systemUTC());
     }
@@ -149,8 +159,8 @@ public final class HttpLlmShieldClient implements LlmShieldClient {
                         + ". Please modify your input and try again.");
     }
 
-    private static String env(String name, String fallback) {
-        String value = System.getenv(name);
+    private static String env(Function<String, String> environment, String name, String fallback) {
+        String value = environment.apply(name);
         return value == null || value.isBlank() ? fallback : value.trim();
     }
 

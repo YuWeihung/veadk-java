@@ -39,10 +39,37 @@ public final class VolcengineV4Signer {
             String secretKey,
             String sessionToken,
             Clock clock) {
+        return sign(
+                uri,
+                query,
+                body,
+                region,
+                service,
+                accessKey,
+                secretKey,
+                sessionToken,
+                clock,
+                Map.of());
+    }
+
+    /** Signs additional service headers together with the standard request headers. */
+    public static Map<String, String> sign(
+            URI uri,
+            String query,
+            byte[] body,
+            String region,
+            String service,
+            String accessKey,
+            String secretKey,
+            String sessionToken,
+            Clock clock,
+            Map<String, String> additionalHeaders) {
         String xDate = DATE_FORMAT.format(clock.instant());
         String shortDate = xDate.substring(0, 8);
         String payloadHash = sha256Hex(body);
         TreeMap<String, String> headers = new TreeMap<>();
+        additionalHeaders.forEach(
+                (name, value) -> headers.put(name.toLowerCase(Locale.ROOT), value));
         headers.put("content-type", "application/json");
         headers.put("host", canonicalHost(uri));
         headers.put("x-content-sha256", payloadHash);
@@ -78,6 +105,7 @@ public final class VolcengineV4Signer {
         String signature =
                 HexFormat.of().formatHex(hmac(hmac(serviceKey, "request"), stringToSign));
         TreeMap<String, String> result = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        result.putAll(additionalHeaders);
         result.put("Content-Type", "application/json");
         result.put("X-Content-Sha256", payloadHash);
         result.put("X-Date", xDate);

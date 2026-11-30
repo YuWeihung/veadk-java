@@ -7,11 +7,16 @@ import com.google.adk.tools.BaseTool;
 import com.google.genai.types.Content;
 import com.google.genai.types.Part;
 import io.reactivex.rxjava3.core.Maybe;
+import java.net.URI;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -23,6 +28,7 @@ public final class LlmShieldGuardrail {
     private final LlmShieldClient client;
     private final FailureMode failureMode;
     private final Set<String> protectedTools;
+    private final AgentSentryGuardrail agentSentry;
 
     public enum FailureMode {
         ALLOW,
@@ -35,12 +41,58 @@ public final class LlmShieldGuardrail {
 
     public LlmShieldGuardrail(
             LlmShieldClient client, FailureMode failureMode, Set<String> protectedTools) {
+        this(client, failureMode, protectedTools, null);
+    }
+
+    private LlmShieldGuardrail(
+            LlmShieldClient client,
+            FailureMode failureMode,
+            Set<String> protectedTools,
+            AgentSentryGuardrail agentSentry) {
         this.client = Objects.requireNonNull(client);
         this.failureMode = Objects.requireNonNull(failureMode);
         this.protectedTools = protectedTools == null ? Set.of() : Set.copyOf(protectedTools);
+        this.agentSentry = agentSentry;
+    }
+
+    /** Selects AgentSentry V3 when configured, or standard LLM Shield otherwise. */
+    public static LlmShieldGuardrail fromEnvironment() {
+        return fromEnvironment(System::getenv);
+    }
+
+    static LlmShieldGuardrail fromEnvironment(Function<String, String> environment) {
+        String sentryUrl = Objects.toString(environment.apply("AGENTSENTRY_URL"), "").trim();
+        if (sentryUrl.isEmpty()) {
+            String shieldUrl =
+                    Objects.toString(environment.apply("TOOL_LLM_SHIELD_URL"), "").trim();
+            if (AgentSentryV3Client.PATH.equals(
+                    Objects.toString(URI.create(shieldUrl).getPath(), "")
+                            .replaceFirst("/+$", ""))) {
+                throw new IllegalArgumentException(
+                        "Configure V3 with AGENTSENTRY_URL, not TOOL_LLM_SHIELD_URL.");
+            }
+            return new LlmShieldGuardrail(HttpLlmShieldClient.fromEnvironment(environment));
+        }
+        LlmShieldClient inactiveShield =
+                (message, role, hook, session, invocation) -> Optional.empty();
+        return switch (Objects.toString(environment.apply("AGENTSENTRY_ENABLED"), "true")
+                .trim()
+                .toLowerCase(Locale.ROOT)) {
+            case "1", "true", "yes", "on" ->
+                    new LlmShieldGuardrail(
+                            inactiveShield,
+                            FailureMode.ALLOW,
+                            Set.of(),
+                            new AgentSentryGuardrail(
+                                    new AgentSentryV3Client(
+                                            sentryUrl, environment, Clock.systemUTC())));
+            case "0", "false", "no", "off" -> new LlmShieldGuardrail(inactiveShield);
+            default -> throw new IllegalArgumentException("AGENTSENTRY_ENABLED must be a boolean.");
+        };
     }
 
     public Callbacks.BeforeModelCallback beforeModelCallback() {
+        if (agentSentry != null) return agentSentry.beforeModelCallback();
         return (context, request) ->
                 Maybe.fromCallable(
                         () -> {
@@ -61,6 +113,7 @@ public final class LlmShieldGuardrail {
     }
 
     public Callbacks.AfterModelCallback afterModelCallback() {
+        if (agentSentry != null) return agentSentry.afterModelCallback();
         return (context, response) ->
                 Maybe.fromCallable(
                         () -> {
@@ -80,6 +133,7 @@ public final class LlmShieldGuardrail {
     }
 
     public Callbacks.BeforeToolCallback beforeToolCallback() {
+        if (agentSentry != null) return agentSentry.beforeToolCallback();
         return (invocation, tool, args, toolContext) ->
                 Maybe.fromCallable(
                         () -> {
@@ -98,6 +152,7 @@ public final class LlmShieldGuardrail {
     }
 
     public Callbacks.AfterToolCallback afterToolCallback() {
+        if (agentSentry != null) return (invocation, tool, args, context, result) -> Maybe.empty();
         return (invocation, tool, args, toolContext, toolResponse) ->
                 Maybe.fromCallable(
                         () -> {
@@ -139,6 +194,7 @@ public final class LlmShieldGuardrail {
     private static LlmResponse response(String text) {
         Content content =
                 Content.builder().role("model").parts(List.of(Part.fromText(text))).build();
-        return LlmResponse.builder().content(content).partial(true).build();
+        // ADK treats partial events as unfinished and would call the model again after a block.
+        return LlmResponse.builder().content(content).build();
     }
 }

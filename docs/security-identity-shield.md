@@ -1,6 +1,6 @@
 # Identity、LLM Shield 与工具授权
 
-本实现以 `veadk-python@812faadfe9952d47d1efc7b0a32595beafa58b91` 为行为基线，使用 Google ADK Java 1.9.0 的回调接口接入，不改变 ADK 执行器。
+标准 LLM Shield 以 `veadk-python@812faadfe9952d47d1efc7b0a32595beafa58b91` 为行为基线。AgentSentry V3 的环境变量、请求格式及决策处理对齐 `veadk-python@3a27410b3e032dcdebed00e1bddb1f4ffb54ec05`。两种模式都通过 ADK 的回调接入。
 
 ## 接入
 
@@ -9,11 +9,7 @@ IdentityClient identityClient = HttpIdentityClient.fromEnvironment();
 IdentityAuthorization authorization = new IdentityAuthorization(identityClient);
 IdentityCredentials credentials = new IdentityCredentials(identityClient);
 
-LlmShieldClient shieldClient = HttpLlmShieldClient.fromEnvironment();
-LlmShieldGuardrail shield = new LlmShieldGuardrail(
-        shieldClient,
-        LlmShieldGuardrail.FailureMode.ALLOW,
-        Set.of()); // 空集合表示审核所有工具
+LlmShieldGuardrail shield = LlmShieldGuardrail.fromEnvironment();
 
 AgentSecurity security = new AgentSecurity(authorization, shield);
 Agent agent = Agent.builder()
@@ -58,7 +54,23 @@ LLM Shield 使用以下环境变量：
 - `TOOL_LLM_SHIELD_APP_ID`
 - `TOOL_LLM_SHIELD_API_KEY`；未配置时使用上述 AK/SK
 - `TOOL_LLM_SHIELD_REGION`，回退到 `REGION`，默认 `cn-beijing`
-- `TOOL_LLM_SHIELD_URL`，默认 `https://{region}.sdk.access.llm-shield.omini-shield.com`
+- `TOOL_LLM_SHIELD_URL`，填写包含协议的服务基地址，默认 `https://{region}.sdk.access.llm-shield.omini-shield.com`。客户端在该服务根路径请求 `/v2/moderate`。
+
+### AgentSentry V3
+
+`LlmShieldGuardrail.fromEnvironment()` 在设置 `AGENTSENTRY_URL` 时选择 V3，否则使用标准 LLM Shield。应用须按上面的方式注册回调。显式使用标准模式时，可以将 `HttpLlmShieldClient.fromEnvironment()` 传给 `LlmShieldGuardrail` 构造函数，并自定义失败策略和工具范围。
+
+| 环境变量 | 值 |
+| --- | --- |
+| `AGENTSENTRY_URL` | 完整的 `http://` 或 `https://` 地址，路径为 `/OpenTOP/V3/Lumen/Moderate`。客户端使用 `Version=2025-01-01`。 |
+| `AGENTSENTRY_ACCOUNT_ID`、`AGENTSENTRY_INSTANCE_ID` | AgentSentry 的账号 ID 和实例 ID。 |
+| `AGENTSENTRY_AK`、`AGENTSENTRY_SK` | AgentSentry Endpoint 签名凭据。 |
+| `AGENTSENTRY_REGION` | 签名地域，省略时使用 `cn-private`。 |
+| `AGENTSENTRY_ENABLED` | 已配置 V3 URL 时默认启用。显式设置 `false` 会关闭审核。 |
+
+V3 在每次调用首次进入模型前审核用户可见文本，并在工具执行前审核模型的可见计划及对应工具参数。计划只在本次调用内使用一次。模型只输出内部思考或工具调用时，工具执行会被阻断。V3 的审核范围为 `before_dispatch` 和 `before_tool_call`。
+
+和当前 Python 一样，成功响应中的 `DecisionType=2` 会阻断，即使响应标记为降级。其他决策允许继续执行。HTTP 或 API 报错、不可解析的响应会停止当前操作，审核请求不会跟随重定向。
 
 Identity 工作负载令牌按 `workload_token:{agent}:{user}` 缓存在 ADK Session state 中，并在到期前 60 秒刷新。JWT 只用于解析 Identity 已签发令牌里的 `sub` 与嵌套 `act` 委托链，不被当作本地认证验证。
 
@@ -71,4 +83,4 @@ Identity 工作负载令牌按 `workload_token:{agent}:{user}` 缓存在 ADK Ses
 - 对齐：Shield 网络、配置或响应异常默认 `FailureMode.ALLOW`，保持 Python fail-open；Java 额外提供 `BLOCK`。
 - Java 扩展：实现 User → Agent → Tool 的工具级权限检查，工具资源 ID 使用 `BaseTool.name()`；当前 Python 仅直接接入 Agent 检查。
 - Java 扩展：`protectedTools` 可只审核指定工具；空集合保持 Python 的“审核全部工具”。
-- 当前 Java 客户端只支持标准 `/v2/moderate` 接口，不支持 Python 中私有 Lumen `/OpenTOP/V1/Lumen/Moderate` 分支。
+- Java 标准 Shield 支持显式配置 AK/SK 和会话令牌。Python 还支持缺少 AK/SK 时从 VeFaaS IAM 获取凭据，以及私有 Lumen `/OpenTOP/V1/Lumen/Moderate` 分支。
