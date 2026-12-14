@@ -1,0 +1,57 @@
+name: Sync upstream main
+on:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: veadk-fork-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository_owner == 'YuWeihung' && github.ref == 'refs/heads/sync-control' && contains(fromJSON('["veadk-python","veadk-java","veadk-go"]'), github.event.repository.name)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Compare public histories without executing upstream code
+        id: compare
+        env:
+          REPO: ${{ github.event.repository.name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet --bare
+          git fetch --quiet --no-tags "https://github.com/volcengine/$REPO.git" refs/heads/main:refs/heads/public-main
+          git fetch --quiet --no-tags "https://github.com/YuWeihung/$REPO.git" refs/heads/main:refs/heads/fork-main
+          old=$(git rev-parse refs/heads/fork-main)
+          new=$(git rev-parse refs/heads/public-main)
+          echo "$REPO main $old -> $new" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$old" == "$new" ]]; then
+            echo 'Already up to date' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$old" "$new"; then
+            echo "::error::Personal commits present on $REPO main. Skipping."
+            exit 1
+          fi
+          echo 'sync=true' >> "$GITHUB_OUTPUT"
+      - name: Fast-forward and verify main
+        if: steps.compare.outputs.sync == 'true'
+        env:
+          REPO: ${{ github.event.repository.name }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Missing GitHub token}"
+          url="https://github.com/YuWeihung/$REPO.git"
+          remote_head() { git ls-remote --exit-code "$url" refs/heads/main | cut -f1; }
+          old=$(git rev-parse refs/heads/fork-main)
+          new=$(git rev-parse refs/heads/public-main)
+          [[ "$(remote_head)" == "$old" ]] || { echo 'Remote main changed. Skipping.'; exit 1; }
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --no-follow-tags --recurse-submodules=no "$url" "$new:refs/heads/main"
+          [[ "$(remote_head)" == "$new" ]]
+          echo "Verified $new" >> "$GITHUB_STEP_SUMMARY"
